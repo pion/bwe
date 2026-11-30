@@ -166,12 +166,16 @@ func (c *delayRateController) update(ts time.Time, deliveryRate int, rtt time.Du
 
 	switch c.state {
 	case stateIncrease:
+		previous := c.targetRate
 		if c.canIncreaseMultiplicatively(deliveredRate) {
 			c.targetRate = multiplicativeIncrease(c.targetRate, window)
 		} else {
 			c.targetRate = additiveIncrease(c.targetRate, rtt, window)
 		}
-		c.targetRate = min(c.targetRate, int(1.5*deliveredRate))
+		// Don't let the target grow beyond 1.5 times the delivered rate while
+		// the sender is application limited, but don't lower it either: a
+		// sender that sends less than the target is no sign of congestion.
+		c.targetRate = max(previous, min(c.targetRate, int(1.5*deliveredRate)))
 	case stateDecrease:
 		decreased := c.decreaseFactor * deliveredRate
 		// A delivery rate above the current target would otherwise just hold
