@@ -140,6 +140,44 @@ func TestSendSideController(t *testing.T) {
 		assert.Equal(t, rate, ssc.targetRate)
 	})
 
+	t.Run("holdsTargetWhileApplicationLimited", func(t *testing.T) {
+		ssc, err := NewSendSideController(2_500_000, 100_000, 5_000_000)
+		assert.NoError(t, err)
+
+		const (
+			packetSize = 1200
+			owd        = 20 * time.Millisecond
+		)
+		now := time.Time{}.Add(time.Hour)
+		seq := uint64(0)
+
+		// send acknowledges packets sent at rate bit/s for d with a constant one
+		// way delay, so there is neither queuing nor loss, and requests a target
+		// every 500ms. It returns the last target.
+		send := func(rate int, d time.Duration) int {
+			interval := time.Duration(float64(packetSize*8) / float64(rate) * float64(time.Second))
+			end := now.Add(d)
+			nextFeedback := now.Add(100 * time.Millisecond)
+			target := 0
+			for now.Before(end) {
+				ssc.OnAck(seq, packetSize, now, now.Add(owd))
+				seq++
+				now = now.Add(interval)
+				if !now.Before(nextFeedback) {
+					target = ssc.OnFeedback(now.Add(owd), 2*owd)
+					nextFeedback = nextFeedback.Add(500 * time.Millisecond)
+				}
+			}
+
+			return target
+		}
+
+		before := send(2_500_000, 3*time.Second)
+		// The application sends far below the target, e.g. during black frames.
+		during := send(150_000, 3*time.Second)
+		assert.GreaterOrEqual(t, during, before)
+	})
+
 	t.Run("decreasesWhileDelayIncreases", func(t *testing.T) {
 		ssc, err := NewSendSideController(8_000_000, 100_000, 10_000_000)
 		assert.NoError(t, err)

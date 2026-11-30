@@ -158,8 +158,17 @@ func TestDelayRateControllerUpdate(t *testing.T) {
 			initialRate:  1_000_000,
 			minRate:      500_000,
 			maxRate:      2_000_000,
+			deliveryRate: 700_000,
+			expected:     1_050_000,
+		},
+		{
+			name:         "app_limited_holds_target",
+			usage:        usageNormal,
+			initialRate:  1_000_000,
+			minRate:      500_000,
+			maxRate:      2_000_000,
 			deliveryRate: 600_000,
-			expected:     900_000,
+			expected:     1_000_000,
 		},
 		{
 			name:         "increase_clamped_at_max",
