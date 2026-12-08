@@ -7,11 +7,11 @@ package simulation
 
 import (
 	"github.com/pion/interceptor"
+	"github.com/pion/interceptor/pkg/ccfb"
 	"github.com/pion/interceptor/pkg/packetdump"
-	"github.com/pion/interceptor/pkg/rfc8888"
 	"github.com/pion/interceptor/pkg/rtpfb"
 	"github.com/pion/logging"
-	"github.com/pion/transport/v4/vnet"
+	"github.com/pion/transport/v5/vnet"
 	"github.com/pion/webrtc/v4"
 )
 
@@ -108,7 +108,7 @@ func registerRTPFB() option {
 
 func registerCCFB() option {
 	return func(p *peer) error {
-		ccfb, err := rfc8888.NewSenderInterceptor()
+		ccfb, err := ccfb.NewSenderInterceptor()
 		if err != nil {
 			return err
 		}
