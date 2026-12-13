@@ -15,6 +15,24 @@
 </p>
 <br>
 
+### Experimental loss-based bandwidth estimation
+
+Enable the packet-loss model alongside the GCC delay controller with
+`gcc.NewSendSideController(initial, minRate, maxRate, gcc.WithLossBasedBWEV2())`.
+Rates are in bits per second. The default controller remains unchanged.
+
+Report each packet once. Use `OnLossPacket(sizeBytes, departure)` for losses
+and `OnAck` in arrival order for delivered packets. The legacy `OnLoss` only
+records a count. Set `SetApplicationLimited(true)` during idle periods and
+clear it when demand returns. Call `OnFeedback` after each report.
+`LossEstimate().Ready` becomes true after three observations of at least
+250 ms each. Serialize all controller calls.
+
+For a separate delay controller, use `NewLossBasedBWEV2`, `Observe` and
+`Update`. This implements the default packet-based model in
+[WebRTC LossBasedBweV2](https://webrtc.googlesource.com/src/+/cf3ef74a9a8ad40b9d10eeed239588d0f1940bb7/modules/congestion_controller/goog_cc/loss_based_bwe_v2.cc).
+It does not schedule probes or padding, or implement alternate field trials.
+
 ### Roadmap
 The library is used as a part of our WebRTC implementation. Please refer to that [roadmap](https://github.com/pion/webrtc/issues/9) to track our major milestones.
 
