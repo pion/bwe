@@ -61,11 +61,7 @@ func WithDeliveryRateWindow(window time.Duration) Option {
 // LossBasedBWEV2. Use OnLossPacket to preserve lost packet timing and size.
 func WithLossBasedBWEV2() Option {
 	return func(c *SendSideController) error {
-		v2, err := NewLossBasedBWEV2(int(c.lrc.min), int(c.lrc.max))
-		if err != nil {
-			return err
-		}
-		c.lossV2 = v2
+		c.useLossV2 = true
 
 		return nil
 	}
@@ -83,6 +79,7 @@ type SendSideController struct {
 	deliveryRateWindow time.Duration
 	dre                *deliveryRateEstimator
 	lrc                *lossRateController
+	useLossV2          bool
 	lossV2             *LossBasedBWEV2
 	applicationLimited bool
 	lastLoss           LossEstimate
@@ -102,7 +99,6 @@ func NewSendSideController(initialRate, minRate, maxRate int, opts ...Option) (*
 	ssc := &SendSideController{
 		logFactory:         logging.NewDefaultLoggerFactory(),
 		deliveryRateWindow: defaultDeliveryRateWindow,
-		lrc:                newLossRateController(initialRate, minRate, maxRate),
 		rtt:                newEWMA(defaultRTTAlpha),
 		targetRate:         initialRate,
 	}
@@ -110,6 +106,15 @@ func NewSendSideController(initialRate, minRate, maxRate int, opts ...Option) (*
 		if err := opt(ssc); err != nil {
 			return nil, err
 		}
+	}
+	if ssc.useLossV2 {
+		var err error
+		ssc.lossV2, err = NewLossBasedBWEV2(minRate, maxRate)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		ssc.lrc = newLossRateController(initialRate, minRate, maxRate)
 	}
 	ssc.log = ssc.logFactory.NewLogger("bwe_send_side_controller")
 	ssc.dre = newDeliveryRateEstimator(ssc.deliveryRateWindow)
@@ -127,7 +132,9 @@ func (c *SendSideController) TargetRate() int {
 }
 
 // OnLoss must be called when a packet is reported as lost. Packets MUST not be
-// reported more than once.
+// reported more than once. WithLossBasedBWEV2 callers should use OnLossPacket:
+// a count alone cannot provide sent bytes or advance the observation clock
+// during a complete outage.
 //
 // Warning: The SendSideController API should not be considered stable and might
 // change in the future.

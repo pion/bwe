@@ -91,7 +91,7 @@ func (e *LossBasedBWEV2) Update(delayRate, ackRate int, applicationLimited bool)
 	delayRate = min(e.maxRate, max(e.minRate, delayRate))
 	if e.end.Sub(e.start) >= 250*time.Millisecond {
 		e.finishObservation()
-		e.fit(float64(delayRate), float64(ackRate), applicationLimited)
+		e.fit(delayRate, float64(ackRate), applicationLimited)
 	}
 	result := e.estimate
 	if !result.Ready || delayRate < result.Rate {
@@ -111,11 +111,16 @@ func (e *LossBasedBWEV2) finishObservation() {
 	e.start = e.end
 
 	var lost, total float64
-	weight := 1.0
-	for _, o := range e.history[:e.count] {
-		lost += weight * o.lost
-		total += weight * (o.received + o.lost)
-		weight *= 0.9
+	// Age the packet counts once per observation. The loss ratio, Newton
+	// step and candidate scores all use the same temporal weights.
+	for i := range e.count {
+		o := &e.history[i]
+		if i > 0 {
+			o.lost *= 0.9
+			o.received *= 0.9
+		}
+		lost += o.lost
+		total += o.received + o.lost
 	}
 	e.estimate.AverageLoss = lost / total
 	e.estimate.Ready = e.count >= 3
@@ -145,12 +150,10 @@ func (e *LossBasedBWEV2) candidate(rate float64) lossModel {
 	upper := min(1, 0.05+75000/max(1, rate))
 	model := lossModel{capacity: rate, inherent: min(upper, max(0.001, e.model.inherent))}
 	var slope, curvature float64
-	weight := 1.0
 	for _, o := range e.history[:e.count] {
 		p := model.probability(o.sendingRate)
-		slope += weight * (o.lost/p - o.received/(1-p))
-		curvature += weight * (o.lost/(p*p) + o.received/((1-p)*(1-p)))
-		weight *= 0.9
+		slope += o.lost/p - o.received/(1-p)
+		curvature += o.lost/(p*p) + o.received/((1-p)*(1-p))
 	}
 	if curvature > 0 {
 		model.inherent = min(upper, max(0.001, model.inherent+0.75*slope/curvature))
@@ -164,17 +167,17 @@ func (e *LossBasedBWEV2) score(model lossModel) float64 {
 	d := 0.15 - e.estimate.AverageLoss
 	kbps := math.Round(model.capacity / 1000)
 	bias := d / (0.002 + math.Abs(d)) * (0.0002*kbps + 0.02*math.Log1p(kbps))
-	score, weight := 0.0, 1.0
+	score := 0.0
 	for _, o := range e.history[:e.count] {
 		p := model.probability(o.sendingRate)
-		score += weight * (o.lost*math.Log(p) + o.received*math.Log1p(-p) + (o.lost+o.received)*bias)
-		weight *= 0.9
+		score += o.lost*math.Log(p) + o.received*math.Log1p(-p) + (o.lost+o.received)*bias
 	}
 
 	return score
 }
 
-func (e *LossBasedBWEV2) fit(delay, ack float64, alr bool) {
+func (e *LossBasedBWEV2) fit(delayRate int, ack float64, alr bool) {
+	delay := float64(delayRate)
 	if e.count == 1 {
 		e.model = lossModel{capacity: delay, inherent: 0.01}
 	}
@@ -205,10 +208,10 @@ func (e *LossBasedBWEV2) fit(delay, ack float64, alr bool) {
 	}
 	e.model = best
 	e.estimate.InherentLoss = best.inherent
-	e.bound(delay, ack, old)
+	e.bound(delayRate, ack, old)
 }
 
-func (e *LossBasedBWEV2) bound(delay, ack, old float64) {
+func (e *LossBasedBWEV2) bound(delay int, ack, old float64) {
 	prev := e.estimate
 	limited := prev.State != DelayLimited
 	if limited && e.end.Before(e.recoveryEnd) {
@@ -218,8 +221,11 @@ func (e *LossBasedBWEV2) bound(delay, ack, old float64) {
 	if limited && ack > 0 && e.model.capacity > old {
 		e.model.capacity = max(old, min(e.model.capacity, ack*1e6))
 	}
-	rate := min(delay, e.model.capacity, lossCeiling(prev.AverageLoss))
-	e.estimate.Rate = int(max(float64(e.minRate), rate))
+	// Keep the exact integer delay limit when MaxInt rounds up in float64.
+	e.estimate.Rate = delay
+	if rate := min(e.model.capacity, lossCeiling(prev.AverageLoss)); rate < float64(delay) {
+		e.estimate.Rate = max(e.minRate, int(rate))
+	}
 	e.updateState(prev, delay)
 	if e.estimate.State != DelayLimited && e.end.After(e.recoveryEnd) {
 		e.recoveryEnd = e.end.Add(300 * time.Millisecond)
@@ -227,9 +233,9 @@ func (e *LossBasedBWEV2) bound(delay, ack, old float64) {
 	}
 }
 
-func (e *LossBasedBWEV2) updateState(prev LossEstimate, delay float64) {
+func (e *LossBasedBWEV2) updateState(prev LossEstimate, delay int) {
 	switch {
-	case float64(e.estimate.Rate) >= delay:
+	case e.estimate.Rate >= delay:
 		e.estimate.State = DelayLimited
 	case prev.State != DelayLimited && (e.estimate.Rate > prev.Rate || (e.estimate.Rate == prev.Rate && prev.State == LossIncreasing)):
 		e.estimate.State = LossIncreasing
