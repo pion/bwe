@@ -15,9 +15,8 @@ var (
 	// factory is nil.
 	ErrNilLoggerFactory = errors.New("logger factory must not be nil")
 
-	// ErrInvalidRateRange is returned by NewSendSideController if minRate is
-	// greater than maxRate.
-	ErrInvalidRateRange = errors.New("minRate must not be greater than maxRate")
+	// ErrInvalidRateRange indicates invalid bandwidth limits.
+	ErrInvalidRateRange = errors.New("invalid bitrate range")
 
 	// ErrInvalidDeliveryRateWindow is returned by WithDeliveryRateWindow if the
 	// given window is not positive.
@@ -58,6 +57,20 @@ func WithDeliveryRateWindow(window time.Duration) Option {
 	}
 }
 
+// WithLossBasedBWEV2 replaces the threshold-based loss controller with
+// LossBasedBWEV2. Use OnLossPacket to preserve lost packet timing and size.
+func WithLossBasedBWEV2() Option {
+	return func(c *SendSideController) error {
+		v2, err := NewLossBasedBWEV2(int(c.lrc.min), int(c.lrc.max))
+		if err != nil {
+			return err
+		}
+		c.lossV2 = v2
+
+		return nil
+	}
+}
+
 // SendSideController is a sender side congestion controller.
 //
 // A SendSideController must not be used concurrently from multiple goroutines.
@@ -70,6 +83,9 @@ type SendSideController struct {
 	deliveryRateWindow time.Duration
 	dre                *deliveryRateEstimator
 	lrc                *lossRateController
+	lossV2             *LossBasedBWEV2
+	applicationLimited bool
+	lastLoss           LossEstimate
 	drc                *delayRateController
 	rtt                *ewma
 	lastTS             time.Time
@@ -116,7 +132,31 @@ func (c *SendSideController) TargetRate() int {
 // Warning: The SendSideController API should not be considered stable and might
 // change in the future.
 func (c *SendSideController) OnLoss() {
+	if c.lossV2 != nil {
+		// The original API carries no departure or size. Count the loss,
+		// but leave send-time boundaries to packets with known timing.
+		c.lossV2.pending.lost++
+
+		return
+	}
 	c.lrc.onPacketLost()
+}
+
+// OnLossPacket reports a lost packet with its original size and send time.
+// Call this instead of OnLoss, once per lost packet.
+func (c *SendSideController) OnLossPacket(size int, departure time.Time) {
+	if c.lossV2 == nil {
+		c.OnLoss()
+
+		return
+	}
+	c.lossV2.Observe(departure, size, true)
+}
+
+// SetApplicationLimited tells the loss model when a low delivered rate
+// reflects the sender's lack of data. The default is false.
+func (c *SendSideController) SetApplicationLimited(limited bool) {
+	c.applicationLimited = limited
 }
 
 // OnAck must be called when new acknowledgments arrive. Packets MUST not be
@@ -127,7 +167,11 @@ func (c *SendSideController) OnLoss() {
 // Warning: The SendSideController API should not be considered stable and might
 // change in the future.
 func (c *SendSideController) OnAck(sequenceNumber uint64, size int, departure, arrival time.Time) {
-	c.lrc.onPacketAcked()
+	if c.lossV2 != nil {
+		c.lossV2.Observe(departure, size, false)
+	} else {
+		c.lrc.onPacketAcked()
+	}
 	if !arrival.IsZero() {
 		c.dre.onPacketAcked(arrival, size)
 		c.drc.onPacketAcked(
@@ -155,8 +199,14 @@ func (c *SendSideController) OnFeedback(ts time.Time, rtt time.Duration) int {
 	c.rtt.update(float64(rtt))
 	smoothedRTT := time.Duration(c.rtt.avg())
 	delivered := c.dre.getRate()
-	lossTarget, _ := c.lrc.update(ts, smoothedRTT, delivered)
 	delayTarget := c.drc.update(ts, delivered, smoothedRTT)
+	var lossTarget int
+	if c.lossV2 != nil {
+		c.lastLoss = c.lossV2.Update(delayTarget, delivered, c.applicationLimited)
+		lossTarget = c.lastLoss.Rate
+	} else {
+		lossTarget, _ = c.lrc.update(ts, smoothedRTT, delivered)
+	}
 	c.targetRate = min(lossTarget, delayTarget)
 	c.log.Tracef(
 		"rtt=%v, delivered=%v, lossTarget=%v, delayTarget=%v, target=%v",
@@ -168,4 +218,14 @@ func (c *SendSideController) OnFeedback(ts time.Time, rtt time.Duration) int {
 	)
 
 	return c.targetRate
+}
+
+// LossEstimate returns the last V2 result. Ready remains false when V2 is disabled.
+func (c *SendSideController) LossEstimate() LossEstimate {
+	return c.lastLoss
+}
+
+// DelayEstimate returns the delay controller's target in bps and its usage signal.
+func (c *SendSideController) DelayEstimate() (int, string) {
+	return c.drc.targetRate, c.drc.usage.String()
 }
