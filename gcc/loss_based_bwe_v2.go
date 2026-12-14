@@ -94,7 +94,7 @@ func (e *LossBasedBWEV2) Update(delayRate, ackRate int, applicationLimited bool)
 		e.fit(delayRate, float64(ackRate), applicationLimited)
 	}
 	result := e.estimate
-	if !result.Ready || delayRate < result.Rate {
+	if !result.Ready || delayRate <= result.Rate {
 		result.Rate, result.State = delayRate, DelayLimited
 	}
 
