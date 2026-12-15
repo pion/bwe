@@ -58,7 +58,7 @@ func WithDeliveryRateWindow(window time.Duration) Option {
 }
 
 // WithLossBasedBWEV2 replaces the threshold-based loss controller with
-// LossBasedBWEV2. Use OnLossPacket to preserve lost packet timing and size.
+// WebRTC's packet-based LossBasedBweV2 model.
 func WithLossBasedBWEV2() Option {
 	return func(c *SendSideController) error {
 		c.useLossV2 = true
@@ -80,9 +80,7 @@ type SendSideController struct {
 	dre                *deliveryRateEstimator
 	lrc                *lossRateController
 	useLossV2          bool
-	lossV2             *LossBasedBWEV2
-	applicationLimited bool
-	lastLoss           LossEstimate
+	lossV2             *lossBasedBWEV2
 	drc                *delayRateController
 	rtt                *ewma
 	lastTS             time.Time
@@ -109,7 +107,7 @@ func NewSendSideController(initialRate, minRate, maxRate int, opts ...Option) (*
 	}
 	if ssc.useLossV2 {
 		var err error
-		ssc.lossV2, err = NewLossBasedBWEV2(minRate, maxRate)
+		ssc.lossV2, err = newLossBasedBWEV2(minRate, maxRate)
 		if err != nil {
 			return nil, err
 		}
@@ -131,39 +129,17 @@ func (c *SendSideController) TargetRate() int {
 	return c.targetRate
 }
 
-// OnLoss must be called when a packet is reported as lost. Packets MUST not be
-// reported more than once. WithLossBasedBWEV2 callers should use OnLossPacket:
-// a count alone cannot provide sent bytes or advance the observation clock
-// during a complete outage.
+// OnLoss reports a lost packet with its original size in bytes and send time.
+// Report each packet exactly once, through either OnLoss or OnAck.
 //
 // Warning: The SendSideController API should not be considered stable and might
 // change in the future.
-func (c *SendSideController) OnLoss() {
+func (c *SendSideController) OnLoss(size int, departure time.Time) {
 	if c.lossV2 != nil {
-		// The original API carries no departure or size. Count the loss,
-		// but leave send-time boundaries to packets with known timing.
-		c.lossV2.pending.lost++
-
-		return
+		c.lossV2.observe(departure, size, true)
+	} else {
+		c.lrc.onPacketLost()
 	}
-	c.lrc.onPacketLost()
-}
-
-// OnLossPacket reports a lost packet with its original size and send time.
-// Call this instead of OnLoss, once per lost packet.
-func (c *SendSideController) OnLossPacket(size int, departure time.Time) {
-	if c.lossV2 == nil {
-		c.OnLoss()
-
-		return
-	}
-	c.lossV2.Observe(departure, size, true)
-}
-
-// SetApplicationLimited tells the loss model when a low delivered rate
-// reflects the sender's lack of data. The default is false.
-func (c *SendSideController) SetApplicationLimited(limited bool) {
-	c.applicationLimited = limited
 }
 
 // OnAck must be called when new acknowledgments arrive. Packets MUST not be
@@ -175,7 +151,7 @@ func (c *SendSideController) SetApplicationLimited(limited bool) {
 // change in the future.
 func (c *SendSideController) OnAck(sequenceNumber uint64, size int, departure, arrival time.Time) {
 	if c.lossV2 != nil {
-		c.lossV2.Observe(departure, size, false)
+		c.lossV2.observe(departure, size, false)
 	} else {
 		c.lrc.onPacketAcked()
 	}
@@ -192,12 +168,14 @@ func (c *SendSideController) OnAck(sequenceNumber uint64, size int, departure, a
 
 // OnFeedback must be called when a new feedback report arrives. ts is the
 // arrival timestamp of the feedback report and must not be earlier than that of
-// the previous report. rtt is the latest RTT sample. It returns the new target
-// rate.
+// the previous report. rtt is the latest RTT sample. Call this after OnAck and
+// OnLoss for the report. Set applicationLimited when the sender had too little
+// data to use the available bandwidth. Only WithLossBasedBWEV2 uses this flag.
+// The return value is the new target rate in bits per second.
 //
 // Warning: The SendSideController API should not be considered stable and might
 // change in the future.
-func (c *SendSideController) OnFeedback(ts time.Time, rtt time.Duration) int {
+func (c *SendSideController) OnFeedback(ts time.Time, rtt time.Duration, applicationLimited bool) int {
 	if ts.Before(c.lastTS) {
 		c.log.Warnf("ignoring feedback timestamp %v, earlier than previous timestamp %v", ts, c.lastTS)
 		ts = c.lastTS
@@ -209,8 +187,7 @@ func (c *SendSideController) OnFeedback(ts time.Time, rtt time.Duration) int {
 	delayTarget := c.drc.update(ts, delivered, smoothedRTT)
 	var lossTarget int
 	if c.lossV2 != nil {
-		c.lastLoss = c.lossV2.Update(delayTarget, delivered, c.applicationLimited)
-		lossTarget = c.lastLoss.Rate
+		lossTarget = c.lossV2.update(delayTarget, delivered, applicationLimited).rate
 	} else {
 		lossTarget, _ = c.lrc.update(ts, smoothedRTT, delivered)
 	}
@@ -225,14 +202,4 @@ func (c *SendSideController) OnFeedback(ts time.Time, rtt time.Duration) int {
 	)
 
 	return c.targetRate
-}
-
-// LossEstimate returns the last V2 result. Ready remains false when V2 is disabled.
-func (c *SendSideController) LossEstimate() LossEstimate {
-	return c.lastLoss
-}
-
-// DelayEstimate returns the delay controller's target in bps and its usage signal.
-func (c *SendSideController) DelayEstimate() (int, string) {
-	return c.drc.targetRate, c.drc.usage.String()
 }

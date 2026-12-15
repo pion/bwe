@@ -8,10 +8,10 @@ import (
 	"time"
 )
 
-// LossBasedBWEV2 implements the packet-loss model and default tuning of
+// lossBasedBWEV2 implements the packet-loss model and default tuning of
 // libwebrtc's LossBasedBweV2. All rates are in bits per second. Like
 // SendSideController, this type requires serialized calls.
-type LossBasedBWEV2 struct {
+type lossBasedBWEV2 struct {
 	minRate, maxRate int
 	start, end       time.Time
 	pending          lossObservation
@@ -19,30 +19,29 @@ type LossBasedBWEV2 struct {
 	history          [20]lossObservation // newest first
 	count            int
 	model            lossModel
-	estimate         LossEstimate
+	estimate         lossEstimate
 	recoveryEnd      time.Time
 	recoveryLimit    float64
 }
 
-// LossEstimate describes the most recent estimate. InherentLoss is the
-// fitted probability of loss unrelated to exceeding link capacity.
-type LossEstimate struct {
-	Rate                      int
-	State                     LossState
-	Ready                     bool
-	AverageLoss, InherentLoss float64
+// lossEstimate describes the most recent estimate.
+type lossEstimate struct {
+	rate        int
+	state       lossState
+	ready       bool
+	averageLoss float64
 }
 
-// LossState identifies the active limiter and direction of recovery.
-type LossState string
+// lossState identifies the active limiter and direction of recovery.
+type lossState uint8
 
 const (
-	// DelayLimited means the delay controller determines the sending rate.
-	DelayLimited LossState = "delay"
-	// LossDecreasing means loss is limiting the rate.
-	LossDecreasing LossState = "decreasing"
-	// LossIncreasing means the loss limit is recovering.
-	LossIncreasing LossState = "increasing"
+	// delayLimited means the delay controller determines the sending rate.
+	delayLimited lossState = iota
+	// lossDecreasing means loss is limiting the rate.
+	lossDecreasing
+	// lossIncreasing means the loss limit is recovering.
+	lossIncreasing
 )
 
 type lossObservation struct {
@@ -53,20 +52,20 @@ type lossModel struct {
 	capacity, inherent float64
 }
 
-// NewLossBasedBWEV2 creates a loss estimator for use alongside a delay
+// newLossBasedBWEV2 creates a loss estimator for use alongside a delay
 // controller. The first complete observation initializes the model.
-func NewLossBasedBWEV2(minRate, maxRate int) (*LossBasedBWEV2, error) {
+func newLossBasedBWEV2(minRate, maxRate int) (*lossBasedBWEV2, error) {
 	if minRate < 0 || maxRate <= 0 || minRate > maxRate {
 		return nil, ErrInvalidRateRange
 	}
 
-	return &LossBasedBWEV2{minRate: minRate, maxRate: maxRate, estimate: LossEstimate{State: DelayLimited}}, nil
+	return &lossBasedBWEV2{minRate: minRate, maxRate: maxRate}, nil
 }
 
-// Observe records one packet from a feedback report. Supply the departure
+// observe records one packet from a feedback report. Supply the departure
 // time and size in bytes even for losses. Report each packet exactly once.
 // Packet order within a report does not matter.
-func (e *LossBasedBWEV2) Observe(departure time.Time, size int, lost bool) {
+func (e *lossBasedBWEV2) observe(departure time.Time, size int, lost bool) {
 	if size < 0 || departure.IsZero() {
 		return
 	}
@@ -84,24 +83,24 @@ func (e *LossBasedBWEV2) Observe(departure time.Time, size int, lost bool) {
 	}
 }
 
-// Update completes a feedback report. Pass zero for an unknown acknowledged
+// update completes a feedback report. Pass zero for an unknown acknowledged
 // rate. In an application-limited region the acknowledged rate is excluded
 // as a candidate because it measures demand rather than capacity.
-func (e *LossBasedBWEV2) Update(delayRate, ackRate int, applicationLimited bool) LossEstimate {
+func (e *lossBasedBWEV2) update(delayRate, ackRate int, applicationLimited bool) lossEstimate {
 	delayRate = min(e.maxRate, max(e.minRate, delayRate))
 	if e.end.Sub(e.start) >= 250*time.Millisecond {
 		e.finishObservation()
 		e.fit(delayRate, float64(ackRate), applicationLimited)
 	}
 	result := e.estimate
-	if !result.Ready || delayRate <= result.Rate {
-		result.Rate, result.State = delayRate, DelayLimited
+	if !result.ready || delayRate <= result.rate {
+		result.rate, result.state = delayRate, delayLimited
 	}
 
 	return result
 }
 
-func (e *LossBasedBWEV2) finishObservation() {
+func (e *lossBasedBWEV2) finishObservation() {
 	e.pending.sendingRate = math.Round(8 * e.bytes / e.end.Sub(e.start).Seconds())
 	copy(e.history[1:], e.history[:len(e.history)-1])
 	e.history[0] = e.pending
@@ -122,8 +121,8 @@ func (e *LossBasedBWEV2) finishObservation() {
 		lost += o.lost
 		total += o.received + o.lost
 	}
-	e.estimate.AverageLoss = lost / total
-	e.estimate.Ready = e.count >= 3
+	e.estimate.averageLoss = lost / total
+	e.estimate.ready = e.count >= 3
 }
 
 // Above capacity, packets must survive both baseline loss and overload.
@@ -146,7 +145,7 @@ func lossCeiling(loss float64) float64 {
 
 // Fit the nuisance parameter (inherent loss) for a fixed capacity with
 // one damped Newton step on the weighted binomial log likelihood.
-func (e *LossBasedBWEV2) candidate(rate float64) lossModel {
+func (e *lossBasedBWEV2) candidate(rate float64) lossModel {
 	upper := min(1, 0.05+75000/max(1, rate))
 	model := lossModel{capacity: rate, inherent: min(upper, max(0.001, e.model.inherent))}
 	var slope, curvature float64
@@ -162,9 +161,9 @@ func (e *LossBasedBWEV2) candidate(rate float64) lossModel {
 	return model
 }
 
-func (e *LossBasedBWEV2) score(model lossModel) float64 {
+func (e *lossBasedBWEV2) score(model lossModel) float64 {
 	// Prefer higher rates when loss is low. The preference reverses at 15%.
-	d := 0.15 - e.estimate.AverageLoss
+	d := 0.15 - e.estimate.averageLoss
 	kbps := math.Round(model.capacity / 1000)
 	bias := d / (0.002 + math.Abs(d)) * (0.0002*kbps + 0.02*math.Log1p(kbps))
 	score := 0.0
@@ -176,14 +175,14 @@ func (e *LossBasedBWEV2) score(model lossModel) float64 {
 	return score
 }
 
-func (e *LossBasedBWEV2) fit(delayRate int, ack float64, alr bool) {
+func (e *lossBasedBWEV2) fit(delayRate int, ack float64, alr bool) {
 	delay := float64(delayRate)
 	if e.count == 1 {
 		e.model = lossModel{capacity: delay, inherent: 0.01}
 	}
 	old := e.model.capacity
 	limit := float64(e.maxRate)
-	if e.estimate.State != DelayLimited {
+	if e.estimate.state != delayLimited {
 		limit = max(old, e.recoveryLimit)
 	}
 	bestScore := math.Inf(-1)
@@ -203,17 +202,16 @@ func (e *LossBasedBWEV2) fit(delayRate int, ack float64, alr bool) {
 	if delay > old {
 		try(delay)
 	}
-	if e.estimate.AverageLoss > best.inherent {
+	if e.estimate.averageLoss > best.inherent {
 		best.capacity = min(best.capacity, old)
 	}
 	e.model = best
-	e.estimate.InherentLoss = best.inherent
 	e.bound(delayRate, ack, old)
 }
 
-func (e *LossBasedBWEV2) bound(delay int, ack, old float64) {
+func (e *lossBasedBWEV2) bound(delay int, ack, old float64) {
 	prev := e.estimate
-	limited := prev.State != DelayLimited
+	limited := prev.state != delayLimited
 	if limited && e.end.Before(e.recoveryEnd) {
 		e.model.capacity = min(e.model.capacity, e.recoveryLimit)
 	}
@@ -222,24 +220,24 @@ func (e *LossBasedBWEV2) bound(delay int, ack, old float64) {
 		e.model.capacity = max(old, min(e.model.capacity, ack*1e6))
 	}
 	// Keep the exact integer delay limit when MaxInt rounds up in float64.
-	e.estimate.Rate = delay
-	if rate := min(e.model.capacity, lossCeiling(prev.AverageLoss)); rate < float64(delay) {
-		e.estimate.Rate = max(e.minRate, int(rate))
+	e.estimate.rate = delay
+	if rate := min(e.model.capacity, lossCeiling(prev.averageLoss)); rate < float64(delay) {
+		e.estimate.rate = max(e.minRate, int(rate))
 	}
 	e.updateState(prev, delay)
-	if e.estimate.State != DelayLimited && e.end.After(e.recoveryEnd) {
+	if e.estimate.state != delayLimited && e.end.After(e.recoveryEnd) {
 		e.recoveryEnd = e.end.Add(300 * time.Millisecond)
 		e.recoveryLimit = max(5000, math.Round(1.3*e.model.capacity))
 	}
 }
 
-func (e *LossBasedBWEV2) updateState(prev LossEstimate, delay int) {
+func (e *lossBasedBWEV2) updateState(prev lossEstimate, delay int) {
 	switch {
-	case e.estimate.Rate >= delay:
-		e.estimate.State = DelayLimited
-	case prev.State != DelayLimited && (e.estimate.Rate > prev.Rate || (e.estimate.Rate == prev.Rate && prev.State == LossIncreasing)):
-		e.estimate.State = LossIncreasing
+	case e.estimate.rate >= delay:
+		e.estimate.state = delayLimited
+	case prev.state != delayLimited && (e.estimate.rate > prev.rate || (e.estimate.rate == prev.rate && prev.state == lossIncreasing)):
+		e.estimate.state = lossIncreasing
 	default:
-		e.estimate.State = LossDecreasing
+		e.estimate.state = lossDecreasing
 	}
 }
