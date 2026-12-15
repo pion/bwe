@@ -3,7 +3,7 @@
 
 //go:build libwebrtc
 
-package gcc_test
+package gcc
 
 import (
 	"bytes"
@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pion/bwe/gcc"
 	"github.com/stretchr/testify/require"
 )
 
@@ -57,10 +56,10 @@ func TestLibWebRTC(t *testing.T) {
 // for the child process so the C++ side needs no trace generation logic.
 func compareReports(t *testing.T, reports []report) {
 	t.Helper()
-	estimator, err := gcc.NewLossBasedBWEV2(100_000, 20_000_000)
+	estimator, err := newLossBasedBWEV2(100_000, 20_000_000)
 	require.NoError(t, err)
 	var input bytes.Buffer
-	var results []gcc.LossEstimate
+	var results []lossEstimate
 	start, ack := 0, 0
 	for i, step := range reports {
 		var packets bytes.Buffer
@@ -72,7 +71,7 @@ func compareReports(t *testing.T, reports []report) {
 			if !lost {
 				delivered += size
 			}
-			estimator.Observe(time.UnixMilli(int64(ms)), size, lost)
+			estimator.observe(time.UnixMilli(int64(ms)), size, lost)
 			fmt.Fprintln(&packets, ms, size, bit(lost))
 		}
 		// Keep the last acknowledged rate during a complete outage.
@@ -81,7 +80,7 @@ func compareReports(t *testing.T, reports []report) {
 		}
 		fmt.Fprintln(&input, step.count, step.delay, ack, bit(step.alr))
 		input.Write(packets.Bytes())
-		results = append(results, estimator.Update(step.delay, ack, step.alr))
+		results = append(results, estimator.update(step.delay, ack, step.alr))
 		start += step.duration
 	}
 	cmd := exec.CommandContext(t.Context(), "bwe-reference")
@@ -90,13 +89,13 @@ func compareReports(t *testing.T, reports []report) {
 	out, err := cmd.Output()
 	require.NoError(t, err)
 	output := bytes.NewReader(out)
-	states := map[gcc.LossState]int{gcc.DelayLimited: 3, gcc.LossDecreasing: 2, gcc.LossIncreasing: 0}
+	states := map[lossState]int{delayLimited: 3, lossDecreasing: 2, lossIncreasing: 0}
 	for i, got := range results {
 		var rate, state, ready int
 		_, err = fmt.Fscanln(output, &rate, &state, &ready)
 		require.NoError(t, err, "report %d", i)
-		require.Contains(t, states, got.State)
-		require.Equal(t, [3]int{rate, state, ready}, [3]int{got.Rate, states[got.State], bit(got.Ready)},
+		require.Contains(t, states, got.state)
+		require.Equal(t, [3]int{rate, state, ready}, [3]int{got.rate, states[got.state], bit(got.ready)},
 			"report %d %+v (rate, state, ready)", i, reports[i])
 	}
 	require.Zero(t, output.Len())
