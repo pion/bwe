@@ -57,11 +57,11 @@ func TestSendSideController(t *testing.T) {
 		assert.Equal(t, 1_000_000, ssc.TargetRate())
 
 		start := time.Time{}.Add(time.Hour)
-		ssc.OnFeedback(start, 100*time.Millisecond)
+		ssc.OnFeedback(start, 100*time.Millisecond, false)
 		for range 20 {
-			ssc.OnLoss()
+			ssc.OnLoss(1200, start)
 		}
-		rate := ssc.OnFeedback(start.Add(minLossWindow), 100*time.Millisecond)
+		rate := ssc.OnFeedback(start.Add(minLossWindow), 100*time.Millisecond, false)
 		assert.Equal(t, rate, ssc.TargetRate())
 	})
 
@@ -70,11 +70,11 @@ func TestSendSideController(t *testing.T) {
 		assert.NoError(t, err)
 
 		start := time.Time{}.Add(time.Hour)
-		ssc.OnFeedback(start, 100*time.Millisecond)
+		ssc.OnFeedback(start, 100*time.Millisecond, false)
 		assert.Equal(t, float64(100*time.Millisecond), ssc.rtt.avg())
 
 		// A single spiked sample moves the smoothed RTT by alpha only.
-		ssc.OnFeedback(start.Add(time.Millisecond), 1100*time.Millisecond)
+		ssc.OnFeedback(start.Add(time.Millisecond), 1100*time.Millisecond, false)
 		assert.Equal(t, float64(200*time.Millisecond), ssc.rtt.avg())
 	})
 
@@ -89,7 +89,7 @@ func TestSendSideController(t *testing.T) {
 	t.Run("noFeedbackKeepsTargetRate", func(t *testing.T) {
 		ssc, err := NewSendSideController(1_000_000, 100_000, 2_000_000)
 		assert.NoError(t, err)
-		assert.Equal(t, 1_000_000, ssc.OnFeedback(time.Time{}.Add(time.Hour), 100*time.Millisecond))
+		assert.Equal(t, 1_000_000, ssc.OnFeedback(time.Time{}.Add(time.Hour), 100*time.Millisecond, false))
 	})
 
 	t.Run("targetIsMinimumOfLossAndDelayTarget", func(t *testing.T) {
@@ -97,15 +97,15 @@ func TestSendSideController(t *testing.T) {
 		assert.NoError(t, err)
 
 		start := time.Time{}.Add(time.Hour)
-		ssc.OnFeedback(start, 100*time.Millisecond)
+		ssc.OnFeedback(start, 100*time.Millisecond, false)
 
 		// 20 lost packets is a loss rate of 100%, so the loss controller
 		// halves its target. The delay controller has not seen any arrival
 		// group and keeps the initial rate, so the loss target wins.
 		for range 20 {
-			ssc.OnLoss()
+			ssc.OnLoss(1200, start)
 		}
-		rate := ssc.OnFeedback(start.Add(minLossWindow), 100*time.Millisecond)
+		rate := ssc.OnFeedback(start.Add(minLossWindow), 100*time.Millisecond, false)
 		assert.Equal(t, 500_000, rate)
 		assert.Equal(t, rate, ssc.targetRate)
 	})
@@ -126,7 +126,7 @@ func TestSendSideController(t *testing.T) {
 
 		departure := time.Time{}.Add(time.Hour)
 		arrival := departure.Add(50 * time.Millisecond)
-		ssc.OnFeedback(departure, 100*time.Millisecond)
+		ssc.OnFeedback(departure, 100*time.Millisecond, false)
 
 		// 100 packets at a steady rate and a constant one way delay: no queue
 		// builds up, so both controllers are free to increase.
@@ -135,7 +135,7 @@ func TestSendSideController(t *testing.T) {
 			ssc.OnAck(uint64(i), 1200, departure.Add(offset), arrival.Add(offset)) // nolint:gosec // loop index
 		}
 
-		rate := ssc.OnFeedback(departure.Add(minLossWindow), 100*time.Millisecond)
+		rate := ssc.OnFeedback(departure.Add(minLossWindow), 100*time.Millisecond, false)
 		assert.Greater(t, rate, 1_000_000)
 		assert.Equal(t, rate, ssc.targetRate)
 	})
@@ -164,7 +164,7 @@ func TestSendSideController(t *testing.T) {
 				seq++
 				now = now.Add(interval)
 				if !now.Before(nextFeedback) {
-					target = ssc.OnFeedback(now.Add(owd), 2*owd)
+					target = ssc.OnFeedback(now.Add(owd), 2*owd, false)
 					nextFeedback = nextFeedback.Add(500 * time.Millisecond)
 				}
 			}
@@ -184,7 +184,7 @@ func TestSendSideController(t *testing.T) {
 
 		departure := time.Time{}.Add(time.Hour)
 		arrival := departure.Add(50 * time.Millisecond)
-		ssc.OnFeedback(departure, 100*time.Millisecond)
+		ssc.OnFeedback(departure, 100*time.Millisecond, false)
 
 		// Packets depart every millisecond but arrive 1.5 milliseconds apart, so
 		// a queue is building up and the overuse detector reports an overuse.
@@ -199,7 +199,7 @@ func TestSendSideController(t *testing.T) {
 
 		// 99 packets delivered over 148.5ms is 6.4Mbps, and the delay controller
 		// decreases to 85% of that.
-		rate := ssc.OnFeedback(departure.Add(200*time.Millisecond), 100*time.Millisecond)
+		rate := ssc.OnFeedback(departure.Add(200*time.Millisecond), 100*time.Millisecond, false)
 		assert.Equal(t, usageOver, ssc.drc.usage)
 		assert.Equal(t, stateDecrease, ssc.drc.state)
 		assert.Equal(t, 5_440_000, rate)
@@ -216,7 +216,7 @@ func TestSendSideControllerTargetCombination(t *testing.T) {
 
 		departure := time.Time{}.Add(time.Hour)
 		arrival := departure.Add(50 * time.Millisecond)
-		ssc.OnFeedback(departure, 100*time.Millisecond)
+		ssc.OnFeedback(departure, 100*time.Millisecond, false)
 
 		// A steady rate at a constant one way delay, so no queue builds up and
 		// both controllers increase. Feed enough packets and enough time for
@@ -229,7 +229,7 @@ func TestSendSideControllerTargetCombination(t *testing.T) {
 			}
 		}
 		ack(0, 50, 0)
-		ssc.OnFeedback(departure.Add(minLossWindow), 100*time.Millisecond)
+		ssc.OnFeedback(departure.Add(minLossWindow), 100*time.Millisecond, false)
 		assert.Greater(t, ssc.lrc.bitrate, ssc.drc.targetRate)
 
 		// The loss window is open again, so the loss controller holds an
@@ -239,7 +239,7 @@ func TestSendSideControllerTargetCombination(t *testing.T) {
 		for i := range 3 {
 			at := minLossWindow + time.Duration(i+1)*20*time.Millisecond
 			ack(50+i*10, 10, at)
-			rate := ssc.OnFeedback(departure.Add(at), 100*time.Millisecond)
+			rate := ssc.OnFeedback(departure.Add(at), 100*time.Millisecond, false)
 			assert.False(t, ssc.lrc.windowClosed(departure.Add(at), 100*time.Millisecond))
 			assert.Equal(t, ssc.drc.targetRate, rate)
 			assert.Equal(t, rate, ssc.targetRate)
@@ -252,21 +252,21 @@ func TestSendSideControllerTargetCombination(t *testing.T) {
 
 		departure := time.Time{}.Add(time.Hour)
 		arrival := departure.Add(50 * time.Millisecond)
-		ssc.OnFeedback(departure, 100*time.Millisecond)
+		ssc.OnFeedback(departure, 100*time.Millisecond, false)
 
 		// A steady rate at a constant one way delay, so the delay controller
 		// increases, but a quarter of the packets are lost.
 		for i := range 40 {
 			offset := time.Duration(i) * time.Millisecond
 			if i%4 == 0 {
-				ssc.OnLoss()
+				ssc.OnLoss(1200, departure.Add(offset))
 
 				continue
 			}
 			ssc.OnAck(uint64(i), 1200, departure.Add(offset), arrival.Add(offset)) // nolint:gosec // loop index
 		}
 
-		cut := ssc.OnFeedback(departure.Add(minLossWindow), 100*time.Millisecond)
+		cut := ssc.OnFeedback(departure.Add(minLossWindow), 100*time.Millisecond, false)
 		assert.Less(t, cut, 1_000_000)
 		assert.Greater(t, ssc.drc.targetRate, cut)
 
@@ -276,7 +276,7 @@ func TestSendSideControllerTargetCombination(t *testing.T) {
 			offset := minLossWindow + time.Duration(i)*time.Millisecond
 			ssc.OnAck(uint64(i), 1200, departure.Add(offset), arrival.Add(offset)) // nolint:gosec // loop index
 		}
-		rate := ssc.OnFeedback(departure.Add(minLossWindow+20*time.Millisecond), 100*time.Millisecond)
+		rate := ssc.OnFeedback(departure.Add(minLossWindow+20*time.Millisecond), 100*time.Millisecond, false)
 		assert.Equal(t, cut, rate)
 	})
 }
