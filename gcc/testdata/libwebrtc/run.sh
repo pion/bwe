@@ -65,8 +65,4 @@ diff -u - "$work/actual" <<'EXPECTED'
 100000 2 1
 EXPECTED
 
-if [[ ! -f loss_based_bwe_v2.go ]]; then
-  echo "Native smoke test passed. Skipping Go comparison until pion/bwe#85 lands."
-  exit 0
-fi
 PATH="$work:$PATH" go test -count=1 -tags libwebrtc -run '^TestLibWebRTC$' -v .
