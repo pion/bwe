@@ -210,4 +210,40 @@ func TestLossRateController(t *testing.T) {
 		_, updated := lrc.update(at, 10*time.Millisecond, 1_000_000)
 		assert.True(t, updated, "the window closes once it has its packets")
 	})
+
+	t.Run("steadyModerateLossProbesUpward", func(t *testing.T) {
+		lrc := newLossRateController(300_000, 100_000, 5_000_000)
+		start := time.Time{}.Add(time.Hour)
+		lrc.update(start, 50*time.Millisecond, 300_000)
+
+		at := start
+		for w := 1; w <= 4; w++ {
+			at = at.Add(minLossWindow)
+			for range 19 {
+				lrc.onPacketAcked()
+			}
+			lrc.onPacketLost() // 5% loss per window
+			rate, updated := lrc.update(at, 50*time.Millisecond, 300_000)
+			assert.True(t, updated)
+			if w < 3 {
+				assert.Equal(t, 300_000, rate)
+			} else {
+				assert.Greater(t, rate, 300_000)
+			}
+		}
+	})
+
+	t.Run("recoveryLiftsCapAfterTwoSeconds", func(t *testing.T) {
+		lrc := newLossRateController(100_000, 30_000, 5_000_000)
+		start := time.Time{}.Add(time.Hour)
+		lrc.update(start, 50*time.Millisecond, 100_000)
+
+		at := start.Add(3 * time.Second)
+		for range 20 {
+			lrc.onPacketAcked()
+		}
+		rate, updated := lrc.update(at, 50*time.Millisecond, 100_000)
+		assert.True(t, updated)
+		assert.Greater(t, rate, 150_000)
+	})
 }
