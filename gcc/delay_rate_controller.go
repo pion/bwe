@@ -154,6 +154,7 @@ func (c *delayRateController) update(ts time.Time, deliveryRate int, rtt time.Du
 	c.usageUpdated = false
 
 	deliveredRate := float64(deliveryRate)
+	prevState := c.state
 	c.state = c.state.transition(c.usage)
 	// A backwards timestamp would otherwise shrink the target in the increase
 	// state.
@@ -174,6 +175,12 @@ func (c *delayRateController) update(ts time.Time, deliveryRate int, rtt time.Du
 			}
 			exponent := min(window.Seconds(), 1.0)
 			c.targetRate = int(math.Pow(growth, exponent) * float64(c.targetRate))
+			if sinceDecrease > 2*time.Second {
+				// Ensure a minimum recovery step so low bitrates (e.g. 30-60 kbps)
+				// don't take tens of seconds to climb back after a bandwidth drop.
+				minStep := previous + int(30_000*exponent)
+				c.targetRate = max(c.targetRate, minStep)
+			}
 		} else {
 			c.targetRate = additiveIncrease(c.targetRate, rtt, window)
 		}
@@ -185,6 +192,11 @@ func (c *delayRateController) update(ts time.Time, deliveryRate int, rtt time.Du
 			c.targetRate = max(previous, c.targetRate)
 		}
 	case stateDecrease:
+		cooldown := max(rtt, 200*time.Millisecond)
+		if prevState == stateDecrease && !c.lastDecreaseTime.IsZero() && ts.Sub(c.lastDecreaseTime) < cooldown {
+			c.lastDecreaseRate.update(deliveredRate)
+			return c.clampTarget()
+		}
 		decreased := c.decreaseFactor * deliveredRate
 		// A delivery rate above the current target would otherwise just hold
 		// the target instead of backing off, so retry against the last

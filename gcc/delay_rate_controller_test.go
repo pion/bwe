@@ -511,3 +511,27 @@ func TestDelayRateControllerProbesPastCapAfterGracePeriod(t *testing.T) {
 	probed := controller.update(t0.Add(8*time.Second), 400_000, 50*time.Millisecond)
 	assert.Greater(t, probed, 600_000)
 }
+
+func TestDelayRateControllerRateLimitsRepeatedDecreases(t *testing.T) {
+	controller := newDelayRateController(2_000_000, 100_000, 5_000_000, nil)
+	t0 := time.Time{}.Add(time.Hour)
+	controller.update(t0, 1_000_000, 100*time.Millisecond)
+
+	// First overuse cuts immediately to 0.85 * 1_000_000 = 850_000.
+	controller.usage = usageOver
+	controller.usageUpdated = true
+	r1 := controller.update(t0.Add(50*time.Millisecond), 1_000_000, 100*time.Millisecond)
+	assert.Equal(t, 850_000, r1)
+
+	// Repeated overuse within cooldown (< max(rtt, 200ms) = 200ms) does not cut again.
+	controller.usage = usageOver
+	controller.usageUpdated = true
+	r2 := controller.update(t0.Add(150*time.Millisecond), 700_000, 100*time.Millisecond)
+	assert.Equal(t, 850_000, r2)
+
+	// Once cooldown has elapsed, overuse cuts again.
+	controller.usage = usageOver
+	controller.usageUpdated = true
+	r3 := controller.update(t0.Add(300*time.Millisecond), 700_000, 100*time.Millisecond)
+	assert.Equal(t, 595_000, r3)
+}
