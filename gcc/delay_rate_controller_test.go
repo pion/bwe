@@ -469,3 +469,45 @@ func TestDelayRateControllerAdditiveIncrease(t *testing.T) {
 		})
 	}
 }
+
+func TestDelayRateControllerProbesPastCapAfterGracePeriod(t *testing.T) {
+	controller := newDelayRateController(1_000_000, 100_000, 5_000_000, nil)
+	t0 := time.Time{}.Add(time.Hour)
+	controller.update(t0, 600_000, 50*time.Millisecond)
+
+	// Within 2s of startup, increase is capped at 1.5x delivered rate.
+	controller.usage = usageNormal
+	controller.usageUpdated = true
+	rate1 := controller.update(t0.Add(time.Second), 700_000, 50*time.Millisecond)
+	assert.Equal(t, 1_050_000, rate1)
+
+	// Past 2s without congestion, probing is allowed beyond 1.5x delivered rate.
+	controller.usage = usageNormal
+	controller.usageUpdated = true
+	rate2 := controller.update(t0.Add(3*time.Second), 700_000, 50*time.Millisecond)
+	assert.Greater(t, rate2, 1_050_000)
+
+	// After a decrease, the 1.5x delivered cap is re-applied for 2s, then lifted again.
+	controller.usage = usageOver
+	controller.usageUpdated = true
+	decreased := controller.update(t0.Add(4*time.Second), 700_000, 50*time.Millisecond)
+	assert.Equal(t, 595_000, decreased)
+
+	// First normal update transitions from decrease to hold, keeping rate at 595_000.
+	controller.usage = usageNormal
+	controller.usageUpdated = true
+	held := controller.update(t0.Add(4500*time.Millisecond), 400_000, 50*time.Millisecond)
+	assert.Equal(t, 595_000, held)
+
+	// Within 2s of decrease, increase is capped at 1.5x delivered rate (600_000).
+	controller.usage = usageNormal
+	controller.usageUpdated = true
+	capped := controller.update(t0.Add(5500*time.Millisecond), 400_000, 50*time.Millisecond)
+	assert.Equal(t, 600_000, capped)
+
+	// Past 2s without congestion, probing is allowed beyond 1.5x delivered rate.
+	controller.usage = usageNormal
+	controller.usageUpdated = true
+	probed := controller.update(t0.Add(8*time.Second), 400_000, 50*time.Millisecond)
+	assert.Greater(t, probed, 600_000)
+}

@@ -30,6 +30,8 @@ type delayRateController struct {
 	usageUpdated     bool
 	state            state
 	lastDecreaseRate *ewma
+	lastDecreaseTime time.Time
+	firstUpdate      time.Time
 	lastUpdate       time.Time
 	hasLastUpdate    bool
 	targetRate       int
@@ -126,9 +128,13 @@ func (c *delayRateController) update(ts time.Time, deliveryRate int, rtt time.Du
 	// next one.
 	if !c.hasLastUpdate {
 		c.hasLastUpdate = true
+		c.firstUpdate = ts
 		c.lastUpdate = ts
 
 		return c.clampTarget()
+	}
+	if c.firstUpdate.IsZero() {
+		c.firstUpdate = c.lastUpdate
 	}
 
 	// The usage is only updated when an arrival group completes. Without a new
@@ -157,15 +163,27 @@ func (c *delayRateController) update(ts time.Time, deliveryRate int, rtt time.Du
 	switch c.state {
 	case stateIncrease:
 		previous := c.targetRate
-		if c.canIncreaseMultiplicatively(deliveredRate) {
-			c.targetRate = multiplicativeIncrease(c.targetRate, window)
+		sinceDecrease := ts.Sub(c.firstUpdate)
+		if !c.lastDecreaseTime.IsZero() {
+			sinceDecrease = ts.Sub(c.lastDecreaseTime)
+		}
+		if (!c.lastDecreaseTime.IsZero() && sinceDecrease > 3*time.Second) || c.canIncreaseMultiplicatively(deliveredRate) {
+			growth := 1.08
+			if !c.lastDecreaseTime.IsZero() && sinceDecrease > 2*time.Second {
+				growth = 1.15
+			}
+			exponent := min(window.Seconds(), 1.0)
+			c.targetRate = int(math.Pow(growth, exponent) * float64(c.targetRate))
 		} else {
 			c.targetRate = additiveIncrease(c.targetRate, rtt, window)
 		}
-		// Don't let the target grow beyond 1.5 times the delivered rate while
-		// the sender is application limited, but don't lower it either: a
-		// sender that sends less than the target is no sign of congestion.
-		c.targetRate = max(previous, min(c.targetRate, int(1.5*deliveredRate)))
+		// Only apply the 1.5x delivered cap right after startup or congestion;
+		// otherwise allow probing past an application-limited media rate.
+		if sinceDecrease <= 2*time.Second {
+			c.targetRate = max(previous, min(c.targetRate, int(1.5*deliveredRate)))
+		} else {
+			c.targetRate = max(previous, c.targetRate)
+		}
 	case stateDecrease:
 		decreased := c.decreaseFactor * deliveredRate
 		// A delivery rate above the current target would otherwise just hold
@@ -176,6 +194,7 @@ func (c *delayRateController) update(ts time.Time, deliveryRate int, rtt time.Du
 		}
 		c.targetRate = min(c.targetRate, int(decreased))
 		c.lastDecreaseRate.update(deliveredRate)
+		c.lastDecreaseTime = ts
 	case stateHold:
 		// The target is held while the queues drain.
 	}
