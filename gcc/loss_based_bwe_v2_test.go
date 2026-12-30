@@ -74,6 +74,30 @@ func TestLossV2Bounds(t *testing.T) {
 	assert.Equal(t, 100000, got.rate)
 }
 
+func TestLossV2SteadyFivePercentLoss(t *testing.T) {
+	estimator, err := newLossBasedBWEV2(30_000, 8_000_000)
+	require.NoError(t, err)
+	delayRate := 300_000
+	rate := 300_000
+	for i := range 40 {
+		start := time.UnixMilli(int64(i) * 250)
+		// Adaptive encoder sends at current target rate with 5% packet loss.
+		pkts := max(10, rate/10000)
+		pktSize := max(100, (rate/8)/4/pkts)
+		for k := range pkts {
+			ts := start
+			if k > 0 {
+				ts = start.Add(250 * time.Millisecond)
+			}
+			estimator.observe(ts, pktSize, k%20 == 0)
+		}
+		delayRate = min(4_000_000, int(float64(delayRate)*1.04))
+		got := estimator.update(delayRate, int(float64(rate)*0.95), rate < delayRate)
+		rate = got.rate
+	}
+	assert.Greater(t, rate, 500_000, "should ramp up under 5%% random loss instead of collapsing")
+}
+
 func TestControllerLossV2(t *testing.T) {
 	controller, err := NewSendSideController(2000000, 100000, 2000000, WithLossBasedBWEV2())
 	require.NoError(t, err)

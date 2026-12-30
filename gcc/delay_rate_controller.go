@@ -193,6 +193,9 @@ func (c *delayRateController) update(ts time.Time, deliveryRate int, rtt time.Du
 		}
 	case stateDecrease:
 		cooldown := max(rtt, 200*time.Millisecond)
+		if deliveredRate < float64(c.targetRate) {
+			cooldown = max(4*rtt, time.Second)
+		}
 		if prevState == stateDecrease && !c.lastDecreaseTime.IsZero() && ts.Sub(c.lastDecreaseTime) < cooldown {
 			c.lastDecreaseRate.update(deliveredRate)
 			return c.clampTarget()
