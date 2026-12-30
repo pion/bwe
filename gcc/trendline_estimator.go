@@ -39,8 +39,8 @@ type trendlineEstimator struct {
 
 func newTrendlineEstimator(options ...trendlineEstimatorOption) *trendlineEstimator {
 	te := &trendlineEstimator{
-		smoothingCoeff:   0.8,
-		windowSize:       10,
+		smoothingCoeff:   0.9,
+		windowSize:       20,
 		firstArrival:     time.Time{},
 		accumulatedDelay: 0,
 		smoothedDelayMs:  0,

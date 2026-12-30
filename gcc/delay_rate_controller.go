@@ -170,7 +170,9 @@ func (c *delayRateController) update(ts time.Time, deliveryRate int, rtt time.Du
 		}
 		if (!c.lastDecreaseTime.IsZero() && sinceDecrease > 3*time.Second) || c.canIncreaseMultiplicatively(deliveredRate) {
 			growth := 1.08
-			if !c.lastDecreaseTime.IsZero() && sinceDecrease > 2*time.Second {
+			if c.lastDecreaseTime.IsZero() && sinceDecrease > 2*time.Second {
+				growth = 1.25
+			} else if !c.lastDecreaseTime.IsZero() && sinceDecrease > 2*time.Second {
 				growth = 1.15
 			}
 			exponent := min(window.Seconds(), 1.0)
