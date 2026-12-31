@@ -170,9 +170,7 @@ func (c *delayRateController) update(ts time.Time, deliveryRate int, rtt time.Du
 		}
 		if (!c.lastDecreaseTime.IsZero() && sinceDecrease > 3*time.Second) || c.canIncreaseMultiplicatively(deliveredRate) {
 			growth := 1.08
-			if c.lastDecreaseTime.IsZero() && sinceDecrease > 2*time.Second {
-				growth = 1.25
-			} else if !c.lastDecreaseTime.IsZero() && sinceDecrease > 2*time.Second {
+			if !c.lastDecreaseTime.IsZero() && sinceDecrease > 2*time.Second {
 				growth = 1.15
 			}
 			exponent := min(window.Seconds(), 1.0)
@@ -195,9 +193,6 @@ func (c *delayRateController) update(ts time.Time, deliveryRate int, rtt time.Du
 		}
 	case stateDecrease:
 		cooldown := max(rtt, 200*time.Millisecond)
-		if deliveredRate < float64(c.targetRate) {
-			cooldown = max(4*rtt, time.Second)
-		}
 		if prevState == stateDecrease && !c.lastDecreaseTime.IsZero() && ts.Sub(c.lastDecreaseTime) < cooldown {
 			c.lastDecreaseRate.update(deliveredRate)
 			return c.clampTarget()

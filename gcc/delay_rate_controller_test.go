@@ -532,6 +532,6 @@ func TestDelayRateControllerRateLimitsRepeatedDecreases(t *testing.T) {
 	// Once cooldown has elapsed, overuse cuts again.
 	controller.usage = usageOver
 	controller.usageUpdated = true
-	r3 := controller.update(t0.Add(1100*time.Millisecond), 700_000, 100*time.Millisecond)
+	r3 := controller.update(t0.Add(300*time.Millisecond), 700_000, 100*time.Millisecond)
 	assert.Equal(t, 595_000, r3)
 }
