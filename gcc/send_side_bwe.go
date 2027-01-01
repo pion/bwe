@@ -137,7 +137,7 @@ func (c *SendSideController) TargetRate() int {
 func (c *SendSideController) SetEstimate(rate int) int {
 	delayTarget := c.drc.setEstimate(rate)
 	if c.lossV2 != nil {
-		if c.lossV2.estimate.state == delayLimited || c.lossV2.estimate.averageLoss < 0.10 {
+		if c.lossV2.estimate.state == delayLimited || c.lossV2.estimate.averageLoss < 0.20 {
 			c.lossV2.model.capacity = max(c.lossV2.model.capacity, float64(delayTarget))
 			if c.lossV2.estimate.state != delayLimited {
 				c.lossV2.estimate.rate = delayTarget
