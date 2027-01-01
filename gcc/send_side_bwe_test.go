@@ -280,3 +280,16 @@ func TestSendSideControllerTargetCombination(t *testing.T) {
 		assert.Equal(t, cut, rate)
 	})
 }
+
+func TestSendSideControllerSetEstimate(t *testing.T) {
+	ssc, err := NewSendSideController(300_000, 100_000, 5_000_000, WithLossBasedBWEV2())
+	assert.NoError(t, err)
+
+	got := ssc.SetEstimate(2_400_000)
+	assert.Equal(t, 2_400_000, got)
+	assert.Equal(t, 2_400_000, ssc.TargetRate())
+
+	// Clamped to configured bounds.
+	assert.Equal(t, 5_000_000, ssc.SetEstimate(9_000_000))
+	assert.Equal(t, 100_000, ssc.SetEstimate(50_000))
+}

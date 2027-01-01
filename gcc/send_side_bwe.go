@@ -129,6 +129,30 @@ func (c *SendSideController) TargetRate() int {
 	return c.targetRate
 }
 
+// SetEstimate updates the controller's target rate directly from an external
+// measurement such as a completed bitrate probe cluster.
+//
+// Warning: The SendSideController API should not be considered stable and might
+// change in the future.
+func (c *SendSideController) SetEstimate(rate int) int {
+	delayTarget := c.drc.setEstimate(rate)
+	if c.lossV2 != nil {
+		if c.lossV2.estimate.state == delayLimited || c.lossV2.estimate.averageLoss < 0.20 {
+			c.lossV2.model.capacity = max(c.lossV2.model.capacity, float64(delayTarget))
+			if c.lossV2.estimate.state != delayLimited {
+				c.lossV2.estimate.rate = delayTarget
+				c.lossV2.estimate.state = delayLimited
+			}
+		} else if c.lossV2.estimate.ready {
+			c.targetRate = min(c.lossV2.estimate.rate, delayTarget)
+			return c.targetRate
+		}
+	}
+	c.targetRate = delayTarget
+
+	return c.targetRate
+}
+
 // OnLoss reports a lost packet with its original size in bytes and send time.
 // Report each packet exactly once, through either OnLoss or OnAck.
 //

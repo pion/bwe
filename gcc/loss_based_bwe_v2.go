@@ -147,7 +147,11 @@ func lossCeiling(loss float64) float64 {
 // one damped Newton step on the weighted binomial log likelihood.
 func (e *lossBasedBWEV2) candidate(rate float64) lossModel {
 	upper := min(1, 0.05+75000/max(1, rate))
-	model := lossModel{capacity: rate, inherent: min(upper, max(0.001, e.model.inherent))}
+	initInherent := e.model.inherent
+	if e.estimate.state == delayLimited && e.estimate.averageLoss >= 0.02 && e.estimate.averageLoss <= 0.08 {
+		initInherent = max(initInherent, e.estimate.averageLoss)
+	}
+	model := lossModel{capacity: rate, inherent: min(upper, max(0.001, initInherent))}
 	var slope, curvature float64
 	for _, o := range e.history[:e.count] {
 		p := model.probability(o.sendingRate)
@@ -178,7 +182,8 @@ func (e *lossBasedBWEV2) score(model lossModel) float64 {
 func (e *lossBasedBWEV2) fit(delayRate int, ack float64, alr bool) {
 	delay := float64(delayRate)
 	if e.count == 1 {
-		e.model = lossModel{capacity: delay, inherent: 0.01}
+		upper := min(1, 0.05+75000/max(1, delay))
+		e.model = lossModel{capacity: delay, inherent: min(upper, max(0.01, e.estimate.averageLoss))}
 	}
 	old := e.model.capacity
 	limit := float64(e.maxRate)
