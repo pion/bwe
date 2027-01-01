@@ -222,6 +222,13 @@ func (c *delayRateController) clampTarget() int {
 	return c.targetRate
 }
 
+// setEstimate sets the target rate directly (e.g., from a completed probe cluster).
+func (c *delayRateController) setEstimate(rate int) int {
+	c.targetRate = rate
+
+	return c.clampTarget()
+}
+
 func (c *delayRateController) canIncreaseMultiplicatively(deliveredRate float64) bool {
 	if !c.lastDecreaseRate.hasEstimate() {
 		return true
